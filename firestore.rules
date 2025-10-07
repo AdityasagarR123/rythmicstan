@@ -1,0 +1,120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Admins collection: used to identify admin users via document existence
+    // Writes to this should be managed server-side (Admin SDK) or via console
+    match /admins/{adminId} {
+      allow read: if request.auth != null && request.auth.uid == adminId;
+      allow write: if false; // prevent client writes
+    }
+
+    // Instructor Applications: users can submit and read their own application, admins can read/update
+    match /instructorApplications/{userId} {
+      // The applicant can create their own application (status must be 'pending') and read it
+      allow create: if request.auth != null && request.auth.uid == userId &&
+        request.resource.data.status == 'pending';
+      allow read: if request.auth != null && (request.auth.uid == userId ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      // Only admins can update application status or fields
+      allow update: if request.auth != null && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      allow delete: if false;
+    }
+    // Allow users to read/write their own student profile
+    match /students/{userId} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+    
+    // Instructors collection
+    match /instructors/{userId} {
+      // Anyone authenticated can read to browse instructor profiles
+      allow read: if request.auth != null;
+      // Only admins can create/update instructor profiles (approval step)
+      allow write: if request.auth != null &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    
+    // Allow authenticated users to read/write messages
+    match /messages/{messageId} {
+      allow read, write: if request.auth != null;
+    }
+    
+    // Allow authenticated users to read courses; only approved instructors can write
+    match /courses/{courseId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null &&
+        exists(/databases/$(database)/documents/instructors/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/instructors/$(request.auth.uid)).data.approved == true;
+
+      // Subcollection: videos
+      match /videos/{videoId} {
+        allow read: if request.auth != null && (
+          // Instructor who owns the course can read
+          get(/databases/$(database)/documents/courses/$(courseId)).data.instructorId == request.auth.uid ||
+          // Enrolled via enrollment doc
+          exists(/databases/$(database)/documents/enrollments/$(courseId + '_' + request.auth.uid)) ||
+          // Or enrolled listed in student's enrolledCourses array
+          (exists(/databases/$(database)/documents/students/$(request.auth.uid)) &&
+           (get(/databases/$(database)/documents/students/$(request.auth.uid)).data.enrolledCourses != null) &&
+           (courseId in get(/databases/$(database)/documents/students/$(request.auth.uid)).data.enrolledCourses))
+        );
+
+        allow create: if request.auth != null &&
+          exists(/databases/$(database)/documents/instructors/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/instructors/$(request.auth.uid)).data.approved == true &&
+          // Ensure only the course owner can add videos
+          get(/databases/$(database)/documents/courses/$(courseId)).data.instructorId == request.auth.uid &&
+          // Minimal schema checks
+          request.resource.data.title is string &&
+          request.resource.data.type in ['upload', 'youtube'] &&
+          request.resource.data.videoUrl is string &&
+          request.resource.data.instructorId == request.auth.uid;
+
+        allow update, delete: if request.auth != null &&
+          // Only the owning instructor may modify/delete
+          get(/databases/$(database)/documents/courses/$(courseId)).data.instructorId == request.auth.uid;
+      }
+    }
+
+    // Purchase codes: instructors create codes for their own courses; anyone authenticated can read to redeem
+    match /purchaseCodes/{codeId} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null &&
+        exists(/databases/$(database)/documents/instructors/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/instructors/$(request.auth.uid)).data.approved == true &&
+        // courseId must exist and belong to instructor
+        request.resource.data.courseId is string &&
+        exists(/databases/$(database)/documents/courses/$(request.resource.data.courseId)) &&
+        get(/databases/$(database)/documents/courses/$(request.resource.data.courseId)).data.instructorId == request.auth.uid &&
+        request.resource.data.isRedeemed == false;
+
+      // Update only to mark redeemed, cannot change courseId/createdBy
+      allow update: if request.auth != null &&
+        resource.data.courseId == request.resource.data.courseId &&
+        resource.data.createdBy == request.resource.data.createdBy &&
+        resource.data.isRedeemed == false && request.resource.data.isRedeemed == true &&
+        request.resource.data.redeemedBy == request.auth.uid;
+
+      allow delete: if false;
+    }
+    
+    // Allow authenticated users to read/write enrollments
+    match /enrollments/{enrollmentId} {
+      allow read, write: if request.auth != null && 
+        (request.auth.uid == resource.data.studentId || 
+         (exists(/databases/$(database)/documents/instructors/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/instructors/$(request.auth.uid)).data.approved == true));
+    }
+    
+    // Allow students to read/write their own learning goals
+    match /learningGoals/{goalId} {
+      allow read, write: if request.auth != null && 
+        request.auth.uid == resource.data.studentId;
+    }
+    
+    // Allow students to read/write their own study sessions
+    match /studySessions/{sessionId} {
+      allow read, write: if request.auth != null && 
+        request.auth.uid == resource.data.studentId;
+    }
+  }
+}

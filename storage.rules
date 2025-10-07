@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Course videos under courses/{courseId}/videos/{fileName}
+    match /courses/{courseId}/videos/{fileName} {
+      // Allow write only to owning instructor
+      allow write: if request.auth != null &&
+        exists(/databases/(default)/documents/courses/$(courseId)) &&
+        get(/databases/(default)/documents/courses/$(courseId)).data.instructorId == request.auth.uid;
+
+      // Allow read to owning instructor OR enrolled students
+      allow read: if request.auth != null && (
+        get(/databases/(default)/documents/courses/$(courseId)).data.instructorId == request.auth.uid ||
+        exists(/databases/(default)/documents/enrollments/$(courseId + '_' + request.auth.uid))
+      );
+    }
+  }
+}
+
+
